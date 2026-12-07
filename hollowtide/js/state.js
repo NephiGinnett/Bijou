@@ -7,9 +7,11 @@ import {
   RES, TYPES, PLOTS, PLOT, PRODUCERS, IDOL, MAX_IDOL, QUESTS, DEACONS, DEACON_MAX, RITUALS,
   BASE_HOUSING, START_POP, EAT_PER_SEC, STARVE_MULT, CHANT_RATE, STORE_SECONDS, OFFLINE_CAP,
   FAVOR_BONUS, MARK_BONUS, RECRUIT_BASE, RECRUIT_GROWTH, RITUAL_SCALE, OFFER_GROWTH,
-  levelCost, roundCost, plotUnlock, plotName, cookFactor, housingOf, slotsOf, levelMult,
+  DAY_LENGTH, DAY_BONUS, REIGN, FIGHT, BOON, AD_SKIP_CD,
+  levelCost, roundCost, plotUnlock, cookFactor, housingOf, slotsOf, levelMult,
   deaconMult, deaconCost,
 } from './data.js';
+import { themeOf } from './theme.js';
 
 const KEY = 'hollowtide.save.v1';
 const zeroRes = () => Object.fromEntries(RES.map(r => [r, 0]));
@@ -17,9 +19,10 @@ const zeroRes = () => Object.fromEntries(RES.map(r => [r, 0]));
 // ---------- lifecycle ----------
 export function newGame(carry = {}) {
   const S = {
-    v: 1,
-    t: 0,                       // simulated seconds this cycle
-    last: Date.now(),           // wall clock of the last tick, for away-time
+    v: 2,
+    era: carry.era === 2 ? 2 : 1, // 1 = the Deep (cult), 2 = the Grove (druids); they take turns
+    t: 0,                       // simulated seconds this age
+    last: Math.max(carry.last || 0, Date.now()),   // latest wall clock seen, for away-time
     res: { ...zeroRes(), fish: 40 },
     life: zeroRes(),            // lifetime gains this cycle
     idol: 1,
@@ -29,8 +32,11 @@ export function newGame(carry = {}) {
     buffs: {},                  // ritual id -> sim time it ends
     cds: {},                    // ritual id -> sim time it is ready again
     favor: 0,                   // offerings made this cycle
-    marks: carry.marks || 0,    // Drowned Marks (prestige)
-    wakings: carry.wakings || 0,
+    marks: carry.marks || 0,    // Keeper's Marks (prestige), carried through every age
+    wakings: carry.wakings || 0, // ages turned
+    reign: null,                // { since, taken, eaten, nextEat } once the Sleeper is awake
+    boon: 0,                    // sim time the gift's x2 runs out
+    adCd: {},                   // placement -> sim time it may be used again
     starving: false,
     q: 0,                       // index into QUESTS, then counts generated quests
     gq: null,                   // current generated quest, once the chain runs out
@@ -50,7 +56,7 @@ export function serialize(S) {
 export function hydrate(raw) {
   const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
   if (!data || typeof data !== 'object' || !data.res || !data.b) throw new Error('Not a Hollowtide save.');
-  const S = newGame();
+  const S = newGame({ era: data.era });
   for (const k of Object.keys(S)) {
     if (data[k] === undefined) continue;
     if (S[k] && typeof S[k] === 'object' && !Array.isArray(S[k]) && k !== 'b' && k !== 'gq') {
@@ -66,8 +72,21 @@ export function hydrate(raw) {
   }
   S.idol = Math.max(1, Math.min(MAX_IDOL, S.idol | 0));
   S.b.idol.lvl = S.idol;
+  S.era = S.era === 2 ? 2 : 1;
+  S.v = 2;
+  if (S.era !== 1 || S.idol < MAX_IDOL || !S.reign || typeof S.reign !== 'object') S.reign = null;
+  if (S.reign) S.reign = { since: S.t, taken: 0, eaten: 0, nextEat: S.t + REIGN.eatEvery, ...S.reign };
+  if (!Number.isFinite(S.boon)) S.boon = 0;
+  if (!Number.isFinite(S.last)) S.last = Date.now();
   return S;
 }
+
+// Away-time is measured from the latest clock the save has ever seen, so
+// winding the device clock forward and back again earns nothing twice.
+export function awaySeconds(S, now = Date.now()) {
+  return Math.max(0, (now - S.last) / 1000);
+}
+export function stamp(S, now = Date.now()) { if (now > S.last) S.last = now; }
 
 export function save(S) {
   try { localStorage.setItem(KEY, serialize(S)); return true; } catch (e) { return false; }
@@ -97,8 +116,42 @@ export function pay(S, cost) {
 }
 const buffOn = (S, id) => (S.buffs[id] || 0) > S.t;
 
+const W = S => themeOf(S.era);
+const clamp01 = v => Math.max(0, Math.min(1, v));
+
+// 1 at high noon, 0 in the dead of night; long plateaus, short dusks.
+export function dayLight(t) {
+  const k = clamp01(0.5 + 0.8 * Math.cos((t / DAY_LENGTH) * Math.PI * 2));
+  return k * k * (3 - 2 * k);
+}
+// The cult's devotion runs deepest at night; the grove's sunlight at noon.
+export function dayBonus(S) {
+  const e = dayLight(S.t);
+  return 1 + DAY_BONUS * (S.era === 2 ? e : 1 - e);
+}
+
+// The Sleeper's cut, 0..REIGN.max, climbing in steps for as long as he reigns.
+export function tribute(S) {
+  if (!S.reign) return 0;
+  return Math.min(REIGN.max, Math.floor((S.t - S.reign.since) / REIGN.stepEvery) * REIGN.step);
+}
+export function reignInfo(S) {
+  if (!S.reign) return null;
+  const tr = tribute(S), since = S.t - S.reign.since;
+  return {
+    boon: REIGN.boon, tribute: tr, mult: REIGN.boon * (1 - tr),
+    nextRise: tr >= REIGN.max - 1e-9 ? 0 : REIGN.stepEvery - (since % REIGN.stepEvery),
+    nextEat: Math.max(0, S.reign.nextEat - S.t),
+    taken: S.reign.taken, eaten: S.reign.eaten,
+  };
+}
+export const boonLeft = S => Math.max(0, (S.boon || 0) - S.t);
+
 export function yieldMult(S) {
-  return (1 + FAVOR_BONUS * S.favor) * (1 + MARK_BONUS * S.marks);
+  let m = (1 + FAVOR_BONUS * S.favor) * (1 + MARK_BONUS * S.marks);
+  if (S.reign) m *= REIGN.boon * (1 - tribute(S));
+  if (boonLeft(S) > 0) m *= BOON.mult;
+  return m;
 }
 
 function buffFor(S, res) {
@@ -109,7 +162,7 @@ function buffFor(S, res) {
 
 // Snapshot of every derived number the UI and the tick need.
 export function calc(S) {
-  const mult = yieldMult(S);
+  const mult = yieldMult(S), day = dayBonus(S);
   let popCap = BASE_HOUSING, assigned = 0;
   const b = {};
   const flow = zeroRes();     // reaches the stockpile on its own, per second
@@ -122,7 +175,7 @@ export function calc(S) {
     if (st.lvl <= 0) { b[p.id] = { rate: 0, per: 0, slots: 0, cap: 0 }; continue; }
     const hungry = S.starving && T.out !== 'fish' ? STARVE_MULT : 1;
     const basePer = T.rate * levelMult(st.lvl) * mult * deaconMult(st.deacon);
-    const per = basePer * buffFor(S, T.out) * hungry;
+    const per = basePer * buffFor(S, T.out) * hungry * (T.out === 'devotion' ? day : 1);
     const slots = slotsOf(st.lvl);
     const rate = per * st.workers;
     b[p.id] = { rate, per, slots, cap: Math.ceil(basePer * slots * STORE_SECONDS), auto: st.deacon > 0 };
@@ -130,12 +183,22 @@ export function calc(S) {
     if (st.deacon > 0) flow[T.out] += rate;
   }
   const idle = Math.max(0, S.pop - assigned);
-  const chant = idle * CHANT_RATE * mult * (S.starving ? STARVE_MULT : 1);
+  const chant = idle * CHANT_RATE * mult * day * (S.starving ? STARVE_MULT : 1);
   const eat = S.pop * EAT_PER_SEC * cookFactor(S.b.cook.lvl);
   flow.devotion += chant; gross.devotion += chant;
   flow.fish -= eat;
-  return { b, flow, gross, popCap, idle, assigned, eat, chant, mult };
+  return { b, flow, gross, popCap, idle, assigned, eat, chant, mult, day };
 }
+
+// One follower is gone: an idle one if there is one, else from the fullest roster.
+function loseOne(S) {
+  if (calc(S).idle <= 0) {
+    const from = PRODUCERS.reduce((a, pid) => (S.b[pid].workers > S.b[a].workers ? pid : a));
+    S.b[from].workers = Math.max(0, S.b[from].workers - 1);
+  }
+  S.pop = Math.max(0, S.pop - 1);
+}
+const emit = (S, ev) => { (S._events || (S._events = [])).push(ev); };
 
 // ---------- the tick ----------
 function step(S, dt) {
@@ -158,6 +221,16 @@ function step(S, dt) {
   }
   S.starving = need > 1e-6;
   S.t += dt;
+  if (S.reign) {
+    // what he skimmed off the top, for the ledger
+    const tr = tribute(S);
+    if (tr > 0) { let g = 0; for (const r of RES) g += c.gross[r]; S.reign.taken += g * dt * tr / (1 - tr); }
+    if (S._fight) S.reign.nextEat = Math.max(S.reign.nextEat, S.t + 30);
+    while (S.t >= S.reign.nextEat) {
+      S.reign.nextEat += REIGN.eatEvery;
+      if (S.pop > REIGN.eatFloor) { loseOne(S); S.reign.eaten += 1; emit(S, { type: 'devoured' }); }
+    }
+  }
 }
 
 export function tick(S, dt) {
@@ -173,6 +246,7 @@ export function catchUp(S, seconds) {
   const span = Math.min(OFFLINE_CAP, Math.max(0, seconds));
   const before = { ...S.res };
   const stored = Object.fromEntries(PRODUCERS.map(id => [id, S.b[id].store]));
+  const eaten0 = S.reign ? S.reign.eaten : 0;
   let left = span;
   while (left > 1e-6) { const d = Math.min(5, left); step(S, d); left -= d; }
   const gained = {};
@@ -182,7 +256,15 @@ export function catchUp(S, seconds) {
   }
   let waiting = 0;
   for (const id of PRODUCERS) if (S.b[id].store - stored[id] >= 1) waiting++;
-  return { span, capped: seconds > OFFLINE_CAP, gained, waiting };
+  S._events = [];             // nobody was watching
+  return { span, capped: seconds > OFFLINE_CAP, gained, waiting, eaten: S.reign ? S.reign.eaten - eaten0 : 0 };
+}
+// Rewarded placement: the flock's away haul, once more.
+export function doubleAway(S, rep) {
+  if (!rep || rep.doubled) return { ok: false };
+  for (const [r, v] of Object.entries(rep.gained)) if (v > 0) gain(S, r, v);
+  rep.doubled = true;
+  return { ok: true };
 }
 
 // ---------- building actions ----------
@@ -198,8 +280,8 @@ export const levelCap = S => S.idol;
 export function canUpgrade(S, id) {
   if (id === 'idol') return canUpgradeIdol(S);
   const status = plotStatus(S, id), st = S.b[id];
-  if (status === 'locked') return { ok: false, why: `Needs the Idol at level ${plotUnlock(id)}.` };
-  if (st.lvl >= levelCap(S)) return { ok: false, why: `Deepen the Idol to raise this past level ${st.lvl}.`, capped: true };
+  if (status === 'locked') return { ok: false, why: W(S).m.needIdol(plotUnlock(id)) };
+  if (st.lvl >= levelCap(S)) return { ok: false, why: W(S).m.capped(st.lvl), capped: true };
   const cost = upgradeCost(S, id);
   if (!canAfford(S, cost)) return { ok: false, why: 'Not enough gathered yet.', cost, poor: true };
   return { ok: true, cost };
@@ -215,16 +297,18 @@ export function upgrade(S, id) {
   return { ok: true, lvl: st.lvl, built: st.lvl === 1 };
 }
 
+export const plotName = (S, id) => W(S).types[PLOT[id].type].name;
+
 export function idolNeeds(S) {
   const next = IDOL[S.idol + 1];
   if (!next) return [];
   return Object.entries(next.need || {}).map(([id, lvl]) => ({
-    id, lvl, name: plotName(id), met: S.b[id].lvl >= lvl,
+    id, lvl, name: plotName(S, id), met: S.b[id].lvl >= lvl,
   }));
 }
 
 export function canUpgradeIdol(S) {
-  if (S.idol >= MAX_IDOL) return { ok: false, why: 'The Idol can go no deeper. It can only wake.', max: true };
+  if (S.idol >= MAX_IDOL) return { ok: false, why: W(S).m.idolMax, max: true };
   const next = IDOL[S.idol + 1];
   const unmet = idolNeeds(S).filter(n => !n.met);
   if (unmet.length) return { ok: false, why: `First: ${unmet.map(n => `${n.name} level ${n.lvl}`).join(', ')}.`, cost: next.cost, unmet };
@@ -249,9 +333,9 @@ export function recruitCost(S) {
 
 export function recruit(S) {
   const c = calc(S);
-  if (S.pop >= c.popCap) return { ok: false, why: 'No beds left. Raise or deepen a Hovel.', full: true };
+  if (S.pop >= c.popCap) return { ok: false, why: W(S).m.noBeds, full: true };
   const cost = recruitCost(S);
-  if (!pay(S, cost)) return { ok: false, why: 'The bell wants its due.', poor: true };
+  if (!pay(S, cost)) return { ok: false, why: W(S).m.recruitPoor, poor: true };
   S.pop += 1; S.recruits += 1;
   return { ok: true };
 }
@@ -261,7 +345,7 @@ export function assign(S, id, d) {
   if (!T.out || st.lvl <= 0) return { ok: false, why: 'Nothing to do there yet.' };
   if (d > 0) {
     const c = calc(S);
-    if (c.idle <= 0) return { ok: false, why: 'No idle cultists. Recruit more, or pull one off another job.' };
+    if (c.idle <= 0) return { ok: false, why: W(S).m.noIdle };
     if (st.workers >= slotsOf(st.lvl)) return { ok: false, why: 'Every post is filled. Upgrade for more.' };
     st.workers += 1;
   } else {
@@ -304,12 +388,12 @@ export function collect(S, id) {
 
 export function hireDeacon(S, id) {
   const st = S.b[id];
-  if (!DEACONS[id]) return { ok: false, why: 'No deacon tends that.' };
-  if (S.idol < 2) return { ok: false, why: 'Deacons answer the call at Idol level 2.' };
+  if (!DEACONS[id]) return { ok: false, why: W(S).m.noDeacon };
+  if (S.idol < 2) return { ok: false, why: W(S).m.deaconLocked };
   if (st.lvl <= 0) return { ok: false, why: 'Build it first.' };
-  if (st.deacon >= DEACON_MAX) return { ok: false, why: 'Already as zealous as flesh allows.' };
+  if (st.deacon >= DEACON_MAX) return { ok: false, why: W(S).m.deaconMax };
   const cost = deaconCost(id, st.deacon + 1);
-  if (!pay(S, cost)) return { ok: false, why: 'Deacons do not work for faith alone.', poor: true };
+  if (!pay(S, cost)) return { ok: false, why: W(S).m.deaconPoor, poor: true };
   st.deacon += 1;
   if (st.store >= 1) { gain(S, TYPES[PLOT[id].type].out, st.store); st.store = 0; }
   return { ok: true, lvl: st.deacon, hired: st.deacon === 1 };
@@ -318,6 +402,7 @@ export function hireDeacon(S, id) {
 // ---------- pickups washed up on the shore ----------
 export function pickupValue(S, kind) {
   const c = calc(S);
+  if (kind === 'gift') return { res: null, amt: 0 };
   const res = kind === 'trinket' ? 'coin' : kind === 'school' ? 'fish' : 'wood';
   const floor = res === 'coin' ? 2 + S.idol : 4 + 2 * S.idol;
   return { res, amt: Math.ceil(Math.max(floor, c.gross[res] * 8)) };
@@ -344,11 +429,11 @@ export const buffLeft = (S, id) => Math.max(0, (S.buffs[id] || 0) - S.t);
 export function ritual(S, id) {
   const R = RITUALS[id];
   if (!R) return { ok: false };
-  if (S.b.circle.lvl <= 0) return { ok: false, why: 'Raise the Ritual Circle first.' };
-  if (ritualReadyIn(S, id) > 0) return { ok: false, why: 'The stones are still cooling.' };
-  if (id === 'offer' && S.pop <= 2) return { ok: false, why: 'The flock is too small to spare anyone.' };
+  if (S.b.circle.lvl <= 0) return { ok: false, why: W(S).m.needCircle };
+  if (ritualReadyIn(S, id) > 0) return { ok: false, why: W(S).m.cooling };
+  if (id === 'offer' && S.pop <= 2) return { ok: false, why: W(S).m.tooFew };
   const cost = ritualCost(S, id);
-  if (!pay(S, cost)) return { ok: false, why: 'Not enough devotion.', poor: true };
+  if (!pay(S, cost)) return { ok: false, why: W(S).m.noDevotion, poor: true };
   S.cds[id] = S.t + R.cd;
   S.n.rituals += 1;
   const out = { ok: true, id };
@@ -362,20 +447,33 @@ export function ritual(S, id) {
     out.got = got;
   }
   if (id === 'offer') {
-    const c = calc(S);
-    if (c.idle <= 0) {
-      const from = PRODUCERS.reduce((a, pid) => (S.b[pid].workers > S.b[a].workers ? pid : a));
-      S.b[from].workers = Math.max(0, S.b[from].workers - 1);
-    }
-    S.pop -= 1;
+    loseOne(S);
     S.favor += 1;
     out.favor = S.favor;
   }
   return out;
 }
 
+// Rewarded placement: one ritual is ready again at once.
+export const skipReadyIn = S => Math.max(0, (S.adCd.skip || 0) - S.t);
+export function skipCooldown(S, id) {
+  if (!RITUALS[id] || ritualReadyIn(S, id) <= 0 || skipReadyIn(S) > 0) return { ok: false };
+  S.cds[id] = S.t;
+  S.adCd.skip = S.t + AD_SKIP_CD;
+  return { ok: true };
+}
+// Rewarded placement: the gift on the shore. Stacks up to BOON.max.
+export function grantBoon(S) {
+  S.boon = Math.min(S.t + BOON.max, Math.max(S.boon || 0, S.t) + BOON.dur);
+  return { ok: true, left: boonLeft(S) };
+}
+
 // ---------- quests ----------
 function genQuest(S) {
+  // the end of the age comes before any busywork
+  if (S.reign) return { kind: 'fell', reward: {} };
+  if (S.idol >= MAX_IDOL && S.era === 2) return { kind: 'fell', reward: {} };
+  if (S.idol >= MAX_IDOL) return { kind: 'wake', reward: { coin: roundCost(120 * Math.pow(1.9, S.idol)) } };
   const k = S.q - QUESTS.length;
   const coin = roundCost(120 * Math.pow(1.9, S.idol));
   const dev = roundCost(40 * Math.pow(1.8, S.idol));
@@ -394,25 +492,28 @@ function genQuest(S) {
     if (kind === 'idol' && S.idol < MAX_IDOL) return { kind, target: S.idol + 1, reward: { coin: coin * 3 } };
     if (kind === 'favor' && S.b.circle.lvl > 0) return { kind, target: S.favor + 2, reward: { coin } };
   }
-  return { kind: 'wake', target: S.wakings + 1, reward: {} };
+  return { kind: 'idol', target: S.idol + 1, reward: { coin: coin * 3 } };
 }
 
 export function currentQuest(S) {
-  if (S.q < QUESTS.length) return QUESTS[S.q];
+  const G = W(S).g;
+  if (S.q < QUESTS.length) return { ...QUESTS[S.q], ...W(S).quests[QUESTS[S.q].id] };
+  if (S.gq && S.gq.kind !== 'fell' && S.gq.kind !== 'wake' && (S.reign || (S.era === 2 && S.idol >= MAX_IDOL))) S.gq = null;
   if (!S.gq) S.gq = genQuest(S);
   const g = S.gq;
   const base = { id: 'gen' + S.q, reward: g.reward, generated: true };
   switch (g.kind) {
     case 'lvl': return { ...base, focus: g.plot,
-      text: g.target === 1 ? `Raise the ${plotName(g.plot)}` : `Raise the ${plotName(g.plot)} to level ${g.target}`,
+      text: g.target === 1 ? G.raise(plotName(S, g.plot)) : G.raiseTo(plotName(S, g.plot), g.target),
       done: s => s.b[g.plot].lvl >= g.target };
-    case 'pop': return { ...base, focus: '@flock', text: `Grow the flock to ${g.target} cultists`,
+    case 'pop': return { ...base, focus: '@flock', text: G.pop(g.target),
       done: s => s.pop >= g.target, prog: s => [s.pop, g.target] };
-    case 'idol': return { ...base, focus: 'idol', text: `Deepen the Idol to level ${g.target}`,
+    case 'idol': return { ...base, focus: 'idol', text: G.idol(g.target),
       done: s => s.idol >= g.target };
-    case 'favor': return { ...base, focus: '@rituals', text: `Earn the Sleeper's favor ${g.target} times over`,
+    case 'favor': return { ...base, focus: '@rituals', text: G.favor(g.target),
       done: s => s.favor >= g.target, prog: s => [s.favor, g.target] };
-    default: return { ...base, focus: 'idol', text: 'Wake the Sleeper', done: s => s.wakings >= g.target };
+    case 'wake': return { ...base, focus: 'idol', text: G.finale, done: s => !!s.reign };
+    default: return { ...base, focus: 'idol', text: G.fell, done: () => false };
   }
 }
 
@@ -424,13 +525,67 @@ export function claimQuest(S) {
   return { ok: true, reward: q.reward };
 }
 
-// ---------- the Waking (prestige) ----------
+// ---------- the end of an age ----------
 export function marksOnWake(S) {
   return Math.max(1, Math.floor(Math.sqrt(S.life.devotion / 4000)) + Math.floor(S.favor / 5));
 }
+
+// Era 1: the Sleeper rises and reigns. Nothing is reset; that comes when he falls.
 export function wake(S) {
-  if (S.idol < MAX_IDOL) return { ok: false, why: 'The Idol is not yet deep enough.' };
+  if (S.era !== 1 || S.reign) return { ok: false };
+  if (S.idol < MAX_IDOL) return { ok: false, why: W(S).m.notReady };
+  S.reign = { since: S.t, taken: 0, eaten: 0, nextEat: S.t + REIGN.eatEvery };
+  return { ok: true };
+}
+
+// Turning on him. The fight lives outside the save: close the game and he wins by default.
+export const fightHp = S => FIGHT.hp + FIGHT.hpPerCycle * Math.floor(S.wakings / 2);
+export const flockDps = S => FIGHT.perFollower * S.pop + FIGHT.perFavor * S.favor;
+export function startFight(S) {
+  if (!S.reign) return { ok: false };
+  const hp = fightHp(S);
+  S._fight = { hp, max: hp, slam: FIGHT.slamEvery, t: 0, taps: 0, lost: 0, won: false };
+  return { ok: true };
+}
+export function strike(S) {
+  const f = S._fight;
+  if (!f || f.hp <= 0) return { ok: false };
+  f.hp = Math.max(0, f.hp - FIGHT.tap); f.taps += 1;
+  return { ok: true, dmg: FIGHT.tap };
+}
+// Real seconds, not sim seconds. Returns what happened: slams and the win.
+export function fightTick(S, dt) {
+  const f = S._fight, ev = [];
+  if (!f || f.won) return ev;
+  f.t += dt;
+  f.hp = Math.max(0, f.hp - flockDps(S) * dt);
+  f.slam -= dt;
+  if (f.hp > 0 && f.slam <= 0) {
+    f.slam += FIGHT.slamEvery;
+    if (S.pop > FIGHT.slamFloor) { loseOne(S); f.lost += 1; ev.push({ type: 'slam', took: true }); }
+    else { f.hp = Math.min(f.max, f.hp + FIGHT.heal); ev.push({ type: 'slam', took: false }); }
+  }
+  if (f.hp <= 0) { f.won = true; ev.push({ type: 'won' }); }
+  return ev;
+}
+export function retreat(S) {
+  if (!S._fight || S._fight.won) return { ok: false };
+  S._fight = null;
+  if (S.reign) S.reign.nextEat = Math.max(S.reign.nextEat, S.t + 60);
+  return { ok: true };
+}
+
+// The age turns: the Deep gives way to the Grove when the Sleeper is cast
+// down, and the Grove to the Deep when the All-Tree's seed falls.
+export function canAscend(S) {
+  return S.era === 1 ? !!(S._fight && S._fight.won) : S.idol >= MAX_IDOL;
+}
+export function ascend(S) {
+  if (!canAscend(S)) return { ok: false, why: W(S).m.notReady };
   const got = marksOnWake(S);
-  const N = newGame({ marks: S.marks + got, wakings: S.wakings + 1, settings: S.settings, seenIntro: true });
+  const N = newGame({
+    era: S.era === 1 ? 2 : 1, marks: S.marks + got, wakings: S.wakings + 1,
+    settings: S.settings, seenIntro: true, last: S.last,
+  });
   return { ok: true, got, state: N };
 }

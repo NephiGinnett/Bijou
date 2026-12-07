@@ -3,6 +3,8 @@
 // built in code from primitives (merged to one or two draw
 // calls each), and any of them can be replaced by a .glb
 // listed in models/manifest.json — see models/README.md.
+// This file holds the kit and the Deep's models; the Grove's
+// are in models_grove.js and register themselves here.
 // ============================================================
 
 import * as THREE from 'three';
@@ -114,7 +116,7 @@ export class Kit {
   }
 }
 
-const glowMesh = (geo, color) => {
+export const glowMesh = (geo, color) => {
   const g = geo.index ? geo.toNonIndexed() : geo;
   const n = g.attributes.position.count, col = new Float32Array(n * 3);
   _c.set(color);
@@ -123,20 +125,22 @@ const glowMesh = (geo, color) => {
   return new THREE.Mesh(g, GLOW);
 };
 
-function flame(color, r = 0.16, h = 0.42) {
+export function flame(color, r = 0.16, h = 0.42) {
   const f = glowMesh(new THREE.ConeGeometry(r, h, 5), color);
   f.geometry.translate(0, h / 2, 0);
   return f;
 }
 const candle = (k, x, y, z, h = 0.22) => k.cyl(0.035, 0.045, h, C.bone, x, y, z, { seg: 5 }).gem(0.05, C.candle, x, y + h + 0.05, z);
 
-function lantern(k, x, y, z, col = C.glow) {
+export function lantern(k, x, y, z, col = C.glow) {
   k.box(0.14, 0.04, 0.14, C.iron, x, y + 0.2, z).box(0.14, 0.04, 0.14, C.iron, x, y, z);
   k.box(0.1, 0.17, 0.1, col, x, y + 0.035, z, { glow: true });
 }
 
 // ---------- builders: each returns { group, anim?(t), parts? } ----------
 const B = {};
+const ERA_BUILDERS = { 1: B, 2: {} };
+export function registerBuilders(era, set) { Object.assign(ERA_BUILDERS[era] || (ERA_BUILDERS[era] = {}), set); }
 
 B.idol = (tier, lvl = 1) => {
   const k = new Kit(11), grp = new THREE.Group(), spin = [], fl = [];
@@ -579,6 +583,72 @@ B.school = () => {
   };
 };
 
+// A sealed bottle with something bright in it: the gift that washes ashore.
+B.gift = (tier, lvl, seed = 0) => {
+  const k = new Kit(650 + seed);
+  k.cyl(0.13, 0.15, 0.36, 0x54807c, 0, 0.02, 0, { seg: 7, rz: 0.5 });
+  k.cyl(0.05, 0.1, 0.16, 0x54807c, -0.2, 0.3, 0, { seg: 6, rz: 0.5 });
+  k.cyl(0.055, 0.055, 0.07, C.drift, -0.27, 0.43, 0, { seg: 6, rz: 0.5 });
+  k.gem(0.1, C.violet, -0.07, 0.2, 0);
+  k.rock(0.14, C.sandWet, 0.2, 0.04, 0.14);
+  return { group: k.build() };
+};
+
+// ---------- the Sleeper, awake ----------
+// Stands in the bay behind the island. Origin at the waterline, facing +z.
+B.sleeper = () => {
+  const grp = new THREE.Group(), body = new THREE.Group(), k = new Kit(900), beard = [], arms = [];
+  k.jit = 0.14;
+  // shoulders out of the water, a head too large for them
+  k.ball(3.7, C.fleshD, 0, 0.6, -0.4, { s: [1.3, 1.0, 1.0] });
+  for (const sx of [-1, 1]) {
+    k.ball(1.7, C.flesh, sx * 3.9, 2.5, -0.2);
+    k.ball(1.2, C.fleshD, sx * 5.0, 1.2, 0.5);
+    // wings, half unfolded
+    k.box(0.3, 6.4, 3.4, C.idolD, sx * 4.7, 2.4, -2.9, { ry: sx * 0.55, rz: sx * -0.22 });
+    k.box(0.24, 4.6, 2.6, C.idol, sx * 6.6, 2.0, -2.2, { ry: sx * 0.9, rz: sx * -0.42 });
+    k.cone(0.34, 1.3, C.idolD, sx * 5.6, 8.5, -3.3, { seg: 4 });
+  }
+  k.ball(2.5, C.flesh, 0, 5.3, 0.5, { s: [1, 1.12, 1.05] });
+  k.ball(1.9, C.fleshD, 0, 7.0, -0.7);
+  k.ball(1.1, C.fleshD, 0, 4.2, 1.9, { s: [1.5, 0.7, 0.9] });          // the brow of the mouth
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2;
+    k.cone(0.26, 1.2, C.stoneL, Math.sin(a) * 1.25, 8.4, Math.cos(a) * 1.25 - 0.7, { seg: 4 });
+  }
+  // more eyes than a face should have
+  for (const sx of [-1, 1]) {
+    k.ball(0.4, C.glow, sx * 1.0, 5.9, 2.72, { glow: true, s: [1.3, 0.7, 0.55] });
+    k.ball(0.2, C.glow, sx * 1.8, 6.6, 2.1, { glow: true, s: [1.2, 0.7, 0.6] });
+    k.ball(0.14, C.glowD, sx * 0.5, 6.9, 2.5, { glow: true, s: [1.2, 0.7, 0.6] });
+  }
+  k.ball(0.2, C.violet, 0, 7.5, 2.0, { glow: true, s: [1.1, 0.8, 0.6] });
+  body.add(k.build());
+  for (let i = 0; i < 6; i++) {
+    const t = makeTentacle(1.25 + (i % 2) * 0.25, 70 + i);
+    t.position.set((i - 2.5) * 0.62, 4.3, 2.5 - Math.abs(i - 2.5) * 0.16);
+    t.rotation.set(Math.PI - 0.5, 0, (i - 2.5) * -0.1);
+    body.add(t); beard.push(t);
+  }
+  for (const sx of [-1, 1]) {
+    const t = makeTentacle(3.0, 80 + sx);
+    t.position.set(sx * 7.6, 0, 2.6); t.rotation.y = sx * 0.9;
+    grp.add(t); arms.push(t);
+  }
+  grp.add(body);
+  return {
+    group: grp,
+    anim: (t, ctx) => {
+      const wild = (ctx && ctx.wild) || 0, hit = (ctx && ctx.hit) || 0;
+      body.position.y = Math.sin(t * 0.7) * 0.22;
+      body.rotation.z = Math.sin(t * 0.45) * 0.03 + hit * 0.06;
+      body.rotation.x = Math.sin(t * 0.33) * 0.025 - hit * 0.12;
+      beard.forEach((b, i) => b.userData.anim(t * 1.1 + i, 0.3 + wild));
+      arms.forEach((a, i) => a.userData.anim(t * 0.8 + i * 2, 0.4 + wild * 1.2));
+    },
+  };
+};
+
 // ---------- scenery ----------
 export function makeScenery(kind, seed = 1) {
   const k = new Kit(700 + seed);
@@ -645,11 +715,12 @@ function loadFile(file) {
 }
 
 // Looks for "<id>_<tier>" (falling back through lower tiers) then "<id>".
-async function loadOverride(id, tier, fit) {
+async function loadOverride(id, tier, fit, era = 1) {
   const man = await manifest();
+  const key = era === 2 ? `grove_${id}` : id;     // the Grove's models are listed as "grove_<id>"
   let entry = null;
-  for (let t = tier; t >= 2 && !entry; t--) entry = man[`${id}_${t}`];
-  entry = entry || man[id];
+  for (let t = tier; t >= 2 && !entry; t--) entry = man[`${key}_${t}`];
+  entry = entry || man[key];
   if (!entry) return null;
   const spec = typeof entry === 'string' ? { file: entry } : entry;
   const gltf = await loadFile(spec.file);
@@ -676,14 +747,14 @@ async function loadOverride(id, tier, fit) {
 
 // Returns a holder Group right away with the placeholder in it; if the
 // manifest has a .glb for this id, it swaps in when loaded.
-export function makeModel(id, { tier = 1, level = 1, seed = 0 } = {}) {
+export function makeModel(id, { tier = 1, level = 1, seed = 0, era = 1 } = {}) {
   const holder = new THREE.Group();
-  const built = (B[id] || B.site)(tier, level, seed);
+  const built = ((ERA_BUILDERS[era] || B)[id] || B[id] || B.site)(tier, level, seed);
   holder.add(built.group);
   holder.userData.anim = built.anim || null;
   const box = new THREE.Box3().setFromObject(built.group), size = box.getSize(new THREE.Vector3());
   holder.userData.height = box.max.y;
-  holder.userData.ready = loadOverride(id, tier, Math.max(size.x, size.y, size.z)).then(o => {
+  holder.userData.ready = loadOverride(id, tier, Math.max(size.x, size.y, size.z), era).then(o => {
     if (!o) return false;
     holder.remove(built.group);
     disposeTree(built.group);
