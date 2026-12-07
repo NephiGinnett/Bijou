@@ -55,8 +55,44 @@ menu thumbnails re-render from whatever model is loaded.
 | `trinket` | shore pickup: small washed-up chest | – | 0.5 × 0.4 × 0.3 |
 | `school` | sea pickup: ripple with leaping fish | – | 1.5 × 1.5 × 0.5 |
 
+| `gift` | shore pickup: the glowing bottle that grants the ×2 boon | – | 0.5 × 0.5 × 0.7 |
+| `sleeper` | the Sleeper himself, risen behind the island: shoulders, head, wings (his beard and arms are animated in code and stay) | – | 16 × 8 × 10 |
+
 Tentacles, the island, the sea and scattered scenery (crags, dead trees,
 lamps, the whale ribs, the wreck) are procedural only for now.
+
+## The Grove's models
+
+The second era uses the same ids on the same plots, so every id above has a
+Grove twin. Prefix the key with **`grove_`** to replace it:
+
+```json
+{
+  "grove_idol_3":  "all_tree_grown.glb",
+  "grove_hovel":   "roundhouse.glb",
+  "grove_cultist": "druid.glb"
+}
+```
+
+| key | what it is in the Grove | tiers |
+|---|---|---|
+| `grove_idol` | the All-Tree: a shoot in the Sleeper's husk (1–2) | `_2` a young tree over the husk (3–5), `_3` a giant in flower with gold rings (6–8) |
+| `grove_yard` | Windfall Yard: stacked branches, a chopping block | `_2`, `_3` |
+| `grove_jetty` | Water Garden: boardwalk over lily beds | `_2`, `_3` |
+| `grove_hovel` | Roundhouse: wattle walls, thatch cone | `_2`, `_3` |
+| `grove_shrine` | Sunstone Glade: a gold-veined standing stone | `_2`, `_3` |
+| `grove_tithe` | Acorn Granary: raised store on legs | `_2`, `_3` |
+| `grove_quarry` | Rune Carvers' Hollow: mossy stone, cut runestones | `_2`, `_3` |
+| `grove_cook` | Honey Kettle: a kettle under a thatch | `_2`, `_3` |
+| `grove_circle` | Sun Henge: trilithons around a gold dial | `_2`, `_3` |
+| `grove_site` | staked-out empty plot | – |
+| `grove_cultist` | druid: pale robe, leaf crown | – |
+| `grove_deacon` | warden: green cloak, antlers, a staff with a sun-gem | – |
+| `grove_driftwood`, `grove_trinket`, `grove_school`, `grove_gift` | shore finds: windfall, a basket, leaping fish, a glowing seed | – |
+
+The procedural All-Tree grows a little at every one of its eight levels; a
+replacement model only changes at the three tiers. Lotus, kin-trees and the
+Grove's scenery are procedural only.
 
 ## Prompts that suit the look
 
@@ -89,3 +125,16 @@ ground plane"*.
   hidden in shadow, two glowing green eyes
 - **deacon** — taller chibi cult priest in a blood-red robe and pointed
   mitre, holding a staff topped with a green gem
+
+For the Grove, swap the style string: *"low-poly stylized game asset,
+chunky flat-shaded shapes, warm summer palette of leaf green, gold and
+cream, druid village, single object, centered, no ground plane"*.
+
+- **grove_idol_3** — colossal ancient tree with a broad flowering canopy,
+  golden rings around the trunk, roots gripping a dark stone husk
+- **grove_hovel** — round wattle-and-daub hut with a tall thatched cone
+  roof and a flower box
+- **grove_cultist** — small chibi druid in a cream robe with a crown of
+  green leaves
+- **grove_deacon** — taller chibi druid elder in a moss-green cloak and antlers,
+  holding a staff topped with a glowing amber stone

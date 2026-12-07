@@ -7,8 +7,9 @@
 
 import * as THREE from 'three';
 import { PLOTS, PLOT, TYPES, tierOf, PRODUCERS, DEACONS } from './data.js';
-import { plotStatus } from './state.js';
+import { plotStatus, dayLight } from './state.js';
 import { C, GLOW, Kit, makeModel, makeTentacle, makeScenery, rng, disposeTree } from './models.js';
+import { makeLily, makeKinTree, makeGroveScenery } from './models_grove.js';
 
 const IDOL_X = PLOT.idol.x, IDOL_Z = PLOT.idol.z;
 const RING = 3.0;                 // the worn path around the idol
@@ -22,20 +23,36 @@ const easeOut = t => 1 - Math.pow(1 - t, 3);
 // Shoreline radius at a bearing (0 = due south, toward the open sea).
 export const shoreR = a => 11.2 + 0.9 * Math.sin(2 * a + 0.6) + 0.5 * Math.sin(3 * a + 2.1) + 0.3 * Math.sin(7 * a);
 
-const SKY = {
-  day:   { bg: 0x2f4d55, hemiSky: 0xa9c4c8, hemiGnd: 0x2b3431, hemi: 1.25, sun: 0xffe9cc, sunI: 1.7, glow: 0.95, idol: 10 },
-  night: { bg: 0x0a1322, hemiSky: 0x4a60a0, hemiGnd: 0x10171f, hemi: 1.0, sun: 0x9bb2ff, sunI: 0.8, glow: 1.35, idol: 34 },
+// How each era dresses the same island: 1 = the Deep, 2 = the Grove.
+const LOOK = {
+  1: {
+    day:   { bg: 0x2f4d55, hemiSky: 0xa9c4c8, hemiGnd: 0x2b3431, hemi: 1.25, sun: 0xffe9cc, sunI: 1.7, glow: 0.95, idol: 10 },
+    night: { bg: 0x0a1322, hemiSky: 0x4a60a0, hemiGnd: 0x10171f, hemi: 1.0, sun: 0x9bb2ff, sunI: 0.8, glow: 1.35, idol: 34 },
+    ground: { turf: C.turf, turfL: C.turfL, dirt: C.dirt, sand: C.sand, wet: C.sandWet, deep: 0x1a2c30 },
+    sea: C.sea, foam: C.foam, foamA: 0.3, mote: C.glow, light: C.glow, burst: C.candle, fx: C.glow,
+    gem: { driftwood: C.glow, school: 0x8fe6ff, trinket: C.gold, gift: C.violet },
+  },
+  2: {
+    day:   { bg: 0x8fc9d6, hemiSky: 0xfff4d6, hemiGnd: 0x55733a, hemi: 1.45, sun: 0xfff1c4, sunI: 2.2, glow: 1.0, idol: 3 },
+    night: { bg: 0x1b2647, hemiSky: 0x7f8fd0, hemiGnd: 0x24351f, hemi: 1.05, sun: 0xbfd0ff, sunI: 0.9, glow: 1.4, idol: 24 },
+    ground: { turf: 0x5a9a3c, turfL: 0x74b24a, dirt: 0xa08a55, sand: 0xdcc78c, wet: 0xa9a274, deep: 0x2d6f72 },
+    sea: 0x2a9fb0, foam: 0xf2fff8, foamA: 0.5, mote: 0xffe08a, light: 0xffd98a, burst: 0xffe08a, fx: 0xffe08a,
+    gem: { driftwood: 0xc8f06a, school: 0x8fe6ff, trinket: 0xf2c14e, gift: 0xffffff },
+  },
 };
-const DAY_LENGTH = 420;
-
-const PICKUP_GEM = { driftwood: C.glow, school: 0x8fe6ff, trinket: C.gold };
+const REIGN_SKY = 0x1b4a38, REIGN_SEA = 0x1f7458;
+const BOSS = { x: 1.0, z: -16.5 };      // where the Sleeper stands, and where his husk lies after
 
 export class World {
-  constructor(canvas, hooks = {}) {
+  constructor(canvas, hooks = {}, era = 1) {
     this.canvas = canvas;
     this.hooks = hooks;
+    this.era = era === 2 ? 2 : 1;
+    this.look = LOOK[this.era];
     this.t = 0;
-    this.dayT = 0;
+    this.dayOverride = null;      // 0..1 to pin the hour (screenshots); otherwise the sim's clock decides
+    this.boss = null; this.bossHitK = 0; this.reignK = 0; this.fighting = false; this.rain = 0;
+    this.kinTrees = []; this.rooting = new Set();
     this.plots = {};
     this.agents = [];
     this.doomed = [];
@@ -58,6 +75,7 @@ export class World {
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.2;
 
+    const SKY = this.look;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(SKY.day.bg);
     this.scene.fog = new THREE.Fog(SKY.day.bg, 60, 150);
@@ -75,10 +93,15 @@ export class World {
     this.sun.shadow.mapSize.set(1536, 1536);
     this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.04;
     this.scene.add(this.sun, this.sun.target);
-    this.idolLight = new THREE.PointLight(C.glow, 12, 16, 1.5);
+    this.idolLight = new THREE.PointLight(this.look.light, 12, 16, 1.5);
     this.idolLight.position.set(IDOL_X, 3.2, IDOL_Z + 0.8);
     this.scene.add(this.idolLight);
+    this.bossLight = new THREE.PointLight(0x8dffd0, 0, 30, 1.2);   // so he reads at night
+    this.bossLight.position.set(BOSS.x, 9.5, BOSS.z + 8);
+    this.scene.add(this.bossLight);
 
+    this.land = new THREE.Group();
+    this.scene.add(this.land);
     this.buildIsland();
     this.buildSea();
     this.buildScenery();
@@ -90,12 +113,32 @@ export class World {
   }
 
   // ---------- static world ----------
+  // The same island in a different season: swap the ground, scenery and colours.
+  setEra(era) {
+    era = era === 2 ? 2 : 1;
+    if (era === this.era) return;
+    this.era = era; this.look = LOOK[era];
+    for (const o of [...this.land.children]) {
+      this.land.remove(o);
+      if (o.userData.ground) { o.geometry.dispose(); o.material.dispose(); } else disposeTree(o);
+    }
+    this.buildIsland();
+    this.buildScenery();
+    this.sea.material.color.set(this.look.sea);
+    this.foam.material.color.set(this.look.foam);
+    this.motes.material.color.set(this.look.mote);
+    this.idolLight.color.set(this.look.light);
+    this.shock.material.color.set(this.look.fx);
+    this.thumbs = new Map();
+    this.reignK = 0;
+  }
+
   buildIsland() {
-    const SEG = 64;
+    const SEG = 64, L = this.look.ground;
     const rings = [
-      { f: 0.0, y: 0.0, c: C.turf }, { f: 0.3, y: 0.0, c: C.turf }, { f: 0.55, y: 0.0, c: C.turfL },
-      { f: 0.74, y: 0.0, c: C.turf }, { f: 0.85, y: 0.0, c: C.dirt }, { f: 0.92, y: -0.05, c: C.sand },
-      { f: 1.0, y: -0.26, c: C.sand }, { f: 1.1, y: -0.6, c: C.sandWet }, { f: 1.32, y: -1.6, c: 0x1a2c30 },
+      { f: 0.0, y: 0.0, c: L.turf }, { f: 0.3, y: 0.0, c: L.turf }, { f: 0.55, y: 0.0, c: L.turfL },
+      { f: 0.74, y: 0.0, c: L.turf }, { f: 0.85, y: 0.0, c: L.dirt }, { f: 0.92, y: -0.05, c: L.sand },
+      { f: 1.0, y: -0.26, c: L.sand }, { f: 1.1, y: -0.6, c: L.wet }, { f: 1.32, y: -1.6, c: L.deep },
     ];
     const q = rng(5), pos = [], col = [], idx = [], c = new THREE.Color();
     rings.forEach((rg, ri) => {
@@ -117,11 +160,12 @@ export class World {
     g.computeVertexNormals();
     const ground = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 1 }));
     ground.receiveShadow = true;
-    this.scene.add(ground);
+    ground.userData.ground = true;
+    this.land.add(ground);
 
     // worn paths: a ring round the idol and a spoke to every plot
     const k = new Kit(6); k.jit = 0.12;
-    k.ring(RING, 0.38, C.dirt, IDOL_X, 0.012, IDOL_Z, { glow: false, seg: 28, s: [1, 1, 0.03] });
+    k.ring(RING, 0.38, L.dirt, IDOL_X, 0.012, IDOL_Z, { glow: false, seg: 28, s: [1, 1, 0.03] });
     for (const p of PLOTS) {
       if (p.type === 'idol') continue;
       const dx = p.x - IDOL_X, dz = p.z - IDOL_Z, d = Math.hypot(dx, dz), a = Math.atan2(dx, dz);
@@ -129,19 +173,19 @@ export class World {
       const steps = Math.max(2, Math.round(len / 0.7));
       for (let i = 0; i < steps; i++) {
         const u = RING + 0.2 + (i + 0.5) * (len / steps), w = 0.5 + k.r() * 0.2;
-        k.box(w, 0.02, len / steps * 0.8, C.dirt, IDOL_X + Math.sin(a) * u + (k.r() - 0.5) * 0.12, 0.004, IDOL_Z + Math.cos(a) * u + (k.r() - 0.5) * 0.12, { ry: a + (k.r() - 0.5) * 0.3 });
+        k.box(w, 0.02, len / steps * 0.8, L.dirt, IDOL_X + Math.sin(a) * u + (k.r() - 0.5) * 0.12, 0.004, IDOL_Z + Math.cos(a) * u + (k.r() - 0.5) * 0.12, { ry: a + (k.r() - 0.5) * 0.3 });
       }
     }
     const paths = k.build();
     paths.children.forEach(m => { m.castShadow = false; });
-    this.scene.add(paths);
+    this.land.add(paths);
   }
 
   buildSea() {
     const g = new THREE.PlaneGeometry(260, 260, 64, 64);
     g.rotateX(-Math.PI / 2);
     this.seaBase = g.attributes.position.array.slice();
-    this.sea = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: C.sea, flatShading: true, roughness: 0.42, metalness: 0.15 }));
+    this.sea = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: this.look.sea, flatShading: true, roughness: 0.42, metalness: 0.15 }));
     this.sea.position.y = SEA_Y;
     this.sea.receiveShadow = true;
     this.scene.add(this.sea);
@@ -154,17 +198,19 @@ export class World {
     for (let s = 0; s < SEG; s++) { const a = s * 2, b = ((s + 1) % SEG) * 2; idx.push(a, a + 1, b, b, a + 1, b + 1); }
     const fg = new THREE.BufferGeometry();
     fg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); fg.setIndex(idx);
-    this.foam = new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: C.foam, transparent: true, opacity: 0.3, depthWrite: false }));
+    this.foam = new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: this.look.foam, transparent: true, opacity: 0.3, depthWrite: false }));
     this.foam.position.y = SEA_Y + 0.07;
     this.scene.add(this.foam);
   }
 
   buildScenery() {
+    const grove = this.era === 2;
     const q = rng(77), add = (kind, x, z, ry = 0, s = 1, y = 0) => {
-      const m = makeScenery(kind, Math.floor(q() * 1000));
+      const m = (grove ? makeGroveScenery : makeScenery)(kind, Math.floor(q() * 1000));
       m.position.set(x, y, z); m.rotation.y = ry; m.scale.setScalar(s);
-      this.scene.add(m); return m;
+      this.land.add(m); return m;
     };
+    if (grove) add('husk', BOSS.x, BOSS.z, 0.25, 1, SEA_Y - 0.5);
     // crags along the landward rim, to frame the village
     for (const a of [2.35, 2.75, 3.1, 3.45, 3.85, 4.25]) {
       const R = shoreR(a) * (0.93 + q() * 0.08);
@@ -179,7 +225,7 @@ export class World {
     for (let i = 0; i < 400 && placed < 40; i++) {
       const a = q() * TAU, R = shoreR(a) * (0.25 + q() * 0.6), x = Math.sin(a) * R, z = Math.cos(a) * R;
       if (!free(x, z)) continue;
-      const kind = placed < 8 ? 'rocks' : placed < 13 ? 'tree' : 'tuft';
+      const kind = placed < (grove ? 5 : 8) ? 'rocks' : placed < (grove ? 16 : 13) ? 'tree' : 'tuft';
       add(kind, x, z, q() * 6, kind === 'tuft' ? 1 + q() : 0.7 + q() * 0.5); placed++;
     }
     for (const a of [0.55, -0.75, 1.5, -1.75, 2.6, -2.7]) {
@@ -203,7 +249,7 @@ export class World {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     this.motes = new THREE.Points(g, new THREE.PointsMaterial({
-      color: C.glow, size: 0.14, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending,
+      color: this.look.mote, size: 0.14, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending,
     }));
     this.scene.add(this.motes);
   }
@@ -217,7 +263,7 @@ export class World {
       this.parts.push({ m, life: 0, max: 1, vx: 0, vy: 0, vz: 0 });
     }
     const rg = new THREE.RingGeometry(0.86, 1, 40); rg.rotateX(-Math.PI / 2);
-    this.shock = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ color: C.glow, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+    this.shock = new THREE.Mesh(rg, new THREE.MeshBasicMaterial({ color: this.look.fx, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
     this.shock.position.y = 0.12; this.shock.visible = false;
     this.scene.add(this.shock);
     this.surgeT = makeTentacle(2.3, 99);
@@ -230,7 +276,7 @@ export class World {
     return this.partMats[color];
   }
 
-  burst(x, y, z, color = C.glow, n = 10, power = 1) {
+  burst(x, y, z, color = this.look.fx, n = 10, power = 1) {
     let made = 0;
     for (const p of this.parts) {
       if (p.life > 0) continue;
@@ -251,6 +297,8 @@ export class World {
     for (const p of PLOTS) this.syncPlot(S, p);
     this.syncAgents(S);
     this.syncTentacles(S);
+    this.syncBoss(S);
+    this.syncGrove(S);
     this.first = false;
   }
 
@@ -258,7 +306,7 @@ export class World {
     const st = S.b[p.id], status = plotStatus(S, p.id);
     const built = status === 'built';
     const tier = built ? tierOf(st.lvl) : 1;
-    const key = p.type === 'idol' ? `idol:${S.idol}` : built ? `b:${tier}` : `site:${status}`;
+    const key = this.era + (p.type === 'idol' ? `idol:${S.idol}` : built ? `b:${tier}` : `site:${status}`);
     let P = this.plots[p.id];
     if (!P) {
       P = this.plots[p.id] = { id: p.id, grp: new THREE.Group(), key: null, lvl: st.lvl, model: null, deacon: null, bounce: 0 };
@@ -269,20 +317,20 @@ export class World {
     if (P.key !== key) {
       if (P.model) { P.grp.remove(P.model); disposeTree(P.model); }
       const id = p.type === 'idol' ? 'idol' : built ? p.type : 'site';
-      P.model = makeModel(id, { tier, level: p.type === 'idol' ? S.idol : st.lvl, seed: PLOTS.indexOf(p) });
+      P.model = makeModel(id, { tier, level: p.type === 'idol' ? S.idol : st.lvl, seed: PLOTS.indexOf(p), era: this.era });
       if (!built) P.model.visible = status !== 'locked';
       P.grp.add(P.model);
       P.key = key;
     }
     if (!this.first && st.lvl > P.lvl) {
       P.bounce = 1;
-      this.burst(p.x, 1.2, p.z, p.type === 'idol' ? C.glow : C.candle, p.type === 'idol' ? 26 : 14, p.type === 'idol' ? 1.6 : 1);
+      this.burst(p.x, 1.2, p.z, p.type === 'idol' ? this.look.fx : this.look.burst, p.type === 'idol' ? 26 : 14, p.type === 'idol' ? 1.6 : 1);
     }
     P.lvl = st.lvl;
     // the deacon stands watch by the door
     const want = !!DEACONS[p.id] && st.deacon > 0 && built;
     if (want && !P.deacon) {
-      P.deacon = makeModel('deacon', { seed: PLOTS.indexOf(p) });
+      P.deacon = makeModel('deacon', { seed: PLOTS.indexOf(p), era: this.era });
       P.deacon.scale.setScalar(BODY);
       const f = this.frontOf(p, 1.55), side = 1.15;
       const dx = IDOL_X - p.x, dz = IDOL_Z - p.z, d = Math.hypot(dx, dz) || 1;
@@ -365,7 +413,7 @@ export class World {
 
   spawnAgent() {
     const seed = Math.floor(Math.random() * 1000);
-    const grp = makeModel('cultist', { seed });
+    const grp = makeModel('cultist', { seed, era: this.era });
     const s = this.spotAt(null);
     // newcomers walk up from the beach
     const a = { grp, x: s.x, y: 0, z: s.z, job: null, place: null, spot: s, pts: [], state: 'stay', timer: Math.random() * 2, phase: Math.random() * 6, speed: 1.35 + Math.random() * 0.5, face: 0, seed };
@@ -377,10 +425,19 @@ export class World {
   }
 
   // One of the flock is chosen. Call BEFORE sync, after the state has changed.
+  // In the Deep they walk to the end of the jetty; in the Grove they walk out and take root.
   sacrifice() {
     const a = this.agents.find(x => x.job === null) || this.agents[this.agents.length - 1];
     if (!a) return;
     this.agents.splice(this.agents.indexOf(a), 1);
+    if (this.era === 2) {
+      const i = Math.max(0, this.S.favor - 1), g = this.groveSpot(i);
+      this.rooting.add(i);
+      const spot = { x: g.x, y: 0, z: g.z, front: { x: g.x * 0.86, z: g.z * 0.86 } };
+      a.pts = this.route(a, spot, '@root'); a.state = 'walk'; a.speed = 2.1; a.tip = spot; a.rootIdx = i;
+      this.doomed.push(a);
+      return;
+    }
     const jb = this.S.b.jetty.lvl > 0, jp = PLOT.jetty;
     const tip = jb ? { x: jp.x, y: 0.41, z: jp.z + (tierOf(this.S.b.jetty.lvl) >= 2 ? 3.6 : 2.5) } : { x: 1.5, y: -0.2, z: shoreR(0.13) + 0.3 };
     const spot = { ...tip, front: jb ? this.frontOf(jp) : { x: tip.x, z: tip.z - 2 } };
@@ -388,7 +445,129 @@ export class World {
     this.doomed.push(a);
   }
 
+  // The Sleeper takes one where they stand. Same contract as sacrifice().
+  snatch() {
+    const a = this.agents.find(x => x.job === null) || this.agents[this.agents.length - 1];
+    if (!a) return;
+    this.agents.splice(this.agents.indexOf(a), 1);
+    a.tip = { x: a.x, y: a.y, z: a.z };
+    this.takeDoomed(a);
+  }
+
+  // Where the n-th rooted druid stands: scattered clear of plots and paths.
+  groveSpot(i) {
+    if (!this.groveSpots) {
+      const q = rng(4242), out = [];
+      const nearPath = (x, z) => PLOTS.some(p => {
+        if (p.type === 'idol') return false;
+        const ax = p.x - IDOL_X, az = p.z - IDOL_Z, u = clamp(((x - IDOL_X) * ax + (z - IDOL_Z) * az) / (ax * ax + az * az), 0, 1);
+        return Math.hypot(x - IDOL_X - ax * u, z - IDOL_Z - az * u) < 1.0;
+      });
+      for (let n = 0; n < 900 && out.length < 48; n++) {
+        const a = q() * TAU, R = shoreR(a) * (0.42 + q() * 0.44), x = Math.sin(a) * R, z = Math.cos(a) * R;
+        if (PLOTS.some(p => Math.hypot(p.x - x, p.z - z) < 2.5) || Math.hypot(x - IDOL_X, z - IDOL_Z) < 4.7) continue;
+        if (nearPath(x, z) || out.some(o => Math.hypot(o.x - x, o.z - z) < 1.5)) continue;
+        out.push({ x, z });
+      }
+      this.groveSpots = out;
+    }
+    return this.groveSpots[i % this.groveSpots.length];
+  }
+
+  plantKin(i, grow) {
+    const g = this.groveSpot(i), t = makeKinTree(i);
+    t.position.set(g.x, 0, g.z); t.rotation.y = i * 2.4;
+    this.scene.add(t); this.kinTrees[i] = t;
+    if (grow) { t.scale.setScalar(0.01); this.tween(2.2, u => t.scale.setScalar(Math.max(0.01, easeOut(u)))); }
+    return t;
+  }
+
+  syncGrove(S) {
+    if (this.era !== 2) return;
+    const n = Math.min(S.favor, this.groveSpot(0) ? this.groveSpots.length : 0);
+    for (let i = 0; i < n; i++) if (!this.kinTrees[i] && !this.rooting.has(i)) this.plantKin(i, false);
+  }
+
+  syncBoss(S) {
+    const want = this.era === 1 && !!S.reign;
+    if (want && !this.boss) {
+      const m = this.boss = makeModel('sleeper', {});
+      const rest = SEA_Y - 0.3;
+      m.position.set(BOSS.x, rest, BOSS.z);
+      this.scene.add(m);
+      if (!this.first) {                 // he rises
+        m.position.y = -15; this.shake = 1.3; this.wild = 1;
+        this.tween(5, u => {
+          m.position.y = lerp(-15, rest, easeOut(u));
+          this.shake = Math.max(this.shake, 0.6 * (1 - u)); this.wild = Math.max(this.wild, 1 - u * 0.5);
+          if (Math.random() < 0.5) this.burst(BOSS.x + (Math.random() - 0.5) * 12, 0.2, BOSS.z + 2 + Math.random() * 3, this.look.foam, 3, 1.6);
+        });
+        this.tween(9, u => { this.wild = Math.max(this.wild, 0.5 * (1 - u)); });
+      } else { this.reignK = 1; Object.assign(this.cam, this.homeView()); this.focusTween = null; }
+    } else if (!want && this.boss && !this.bossFalling) {
+      this.scene.remove(this.boss); disposeTree(this.boss); this.boss = null;
+    }
+  }
+
+  bossHit() {
+    if (!this.boss) return;
+    this.bossHitK = 1; this.shake = Math.max(this.shake, 0.18);
+    this.burst(BOSS.x + (Math.random() - 0.5) * 5, 4 + Math.random() * 4, BOSS.z + 3, Math.random() < 0.5 ? C.glow : C.violet, 5, 1.5);
+  }
+
+  // He goes over backwards into the bay. `done` fires when the water closes.
+  bossFall(done) {
+    const m = this.boss; if (!m) { done && done(); return; }
+    this.bossFalling = true; this.shake = 1.4; this.wild = 1;
+    const y0 = m.position.y;
+    this.shock.visible = true; this.shock.position.set(BOSS.x, 0.2, BOSS.z + 2);
+    this.tween(2.2, u => { this.shock.scale.setScalar(1 + easeOut(u) * 26); this.shock.material.opacity = 0.9 * (1 - u); }, () => { this.shock.visible = false; });
+    this.tween(4.2, u => {
+      m.rotation.x = -easeOut(Math.min(1, u * 1.6)) * 1.1;
+      m.position.y = lerp(y0, -17, u * u);
+      this.shake = Math.max(this.shake, 1.0 * (1 - u)); this.wild = 1;
+      if (Math.random() < 0.7) this.burst(BOSS.x + (Math.random() - 0.5) * 14, 0.3, BOSS.z + (Math.random() - 0.3) * 8, this.look.foam, 4, 2.2);
+    }, () => {
+      this.bossFalling = false;
+      if (this.boss === m) { this.scene.remove(m); disposeTree(m); this.boss = null; }
+      done && done();
+    });
+  }
+
+  // Where the camera rests: on the village, or, while he reigns, pulled back
+  // far enough that his head stands over the far shore.
+  homeView() {
+    const p = this.portrait;
+    return this.boss && !this.bossFalling ? { tx: 0.3, tz: p ? -1.7 : -1.0, span: p ? 24.5 : 32 } : { tx: 0, tz: p ? 1.4 : 2.2, span: p ? 20.5 : 27 };
+  }
+
+  // Pull the camera back so the island and the thing behind it both fit.
+  frameBoss(on) {
+    if (on === !!this.framed) return;
+    this.framed = on;
+    const c = this.cam;
+    if (on) { this.camBefore = (this.focusTween && this.focusTween.to) || this.focusHome || { tx: c.tx, tz: c.tz, span: c.span }; this.focusHome = null; }
+    const to = on ? (this.portrait ? { tx: 0.6, tz: -5.2, span: 29 } : { tx: 0.6, tz: -17.4, span: 56 }) : this.boss && !this.bossFalling ? this.homeView() : (this.camBefore || this.homeView());
+    const from = { tx: c.tx, tz: c.tz, span: c.span };
+    this.focusTween = { t: 0, dur: 0.9, fn: u => { const e = easeOut(u); c.tx = lerp(from.tx, to.tx, e); c.tz = lerp(from.tz, to.tz, e); c.span = lerp(from.span, to.span, e); } };
+  }
+
   syncTentacles(S) {
+    if (this.era === 2) {              // lotus on the swell instead
+      const q = rng(4321 + this.tentacles.length * 17);
+      while (this.tentacles.length < 2 + S.idol) {
+        const i = this.tentacles.length;
+        const a = [0.6, -0.5, 1.45, -1.4, 0.1, 2.3, -2.3, 1.0, -0.95, 1.9][i % 10] + (q() - 0.5) * 0.25;
+        const R = shoreR(a) + 3.2 + q() * 4.5;
+        const t = makeLily(0.9 + q() * 0.8, 40 + i);
+        t.userData.y0 = SEA_Y + 0.1;
+        t.position.set(Math.sin(a) * R, t.userData.y0, Math.cos(a) * R);
+        t.rotation.y = q() * TAU;
+        if (!this.first) { t.scale.setScalar(0.01); this.tween(1.6, u => t.scale.setScalar(Math.max(0.01, easeOut(u)))); }
+        this.scene.add(t); this.tentacles.push(t);
+      }
+      return;
+    }
     const want = 1 + S.idol;
     const q = rng(1234 + this.tentacles.length * 17);
     while (this.tentacles.length < want) {
@@ -412,6 +591,14 @@ export class World {
     for (const a of this.doomed) drop(a.grp);
     for (const t of this.tentacles) drop(t);
     for (const pk of this.pickups) drop(pk.grp);
+    for (const t of this.kinTrees) drop(t);
+    drop(this.boss); this.boss = null; this.bossFalling = false;
+    this.kinTrees = []; this.rooting = new Set();
+    this.fighting = false; this.framed = false; this.camBefore = null; this.focusHome = null; this.rain = 0;
+    {                                         // ease back in on the new shore
+      const c = this.cam, from = { tx: c.tx, tz: c.tz, span: c.span }, to = this.homeView();
+      this.focusTween = { t: 0, dur: 1.2, fn: u => { const e = easeOut(u); c.tx = lerp(from.tx, to.tx, e); c.tz = lerp(from.tz, to.tz, e); c.span = lerp(from.span, to.span, e); } };
+    }
     this.agents = []; this.doomed = []; this.tentacles = []; this.pickups = [];
     this.first = true; this.pickupTimer = 0.5;
   }
@@ -428,10 +615,27 @@ export class World {
   tideSwell() {
     this.wild = Math.max(this.wild, 0.7);
     this.tween(3.2, u => { this.sea.position.y = SEA_Y + Math.sin(u * Math.PI) * 0.22; this.foam.position.y = this.sea.position.y + 0.07; this.wild = Math.max(this.wild, 0.7 * (1 - u)); });
-    for (let i = 0; i < 6; i++) { const a = -1 + i * 0.4; this.burst(Math.sin(a) * shoreR(a), 0.1, Math.cos(a) * shoreR(a), C.foam, 5, 0.8); }
+    for (let i = 0; i < 6; i++) { const a = -1 + i * 0.4; this.burst(Math.sin(a) * shoreR(a), 0.1, Math.cos(a) * shoreR(a), this.look.foam, 5, 0.8); }
+    if (this.era === 2) this.rain = 3.2;
   }
 
   takeDoomed(a) {
+    if (this.era === 2 && a.rootIdx !== undefined) {
+      // they stop, and stay: the druid sinks into the turf as the tree comes up
+      const i = a.rootIdx, tip = a.tip;
+      this.plantKin(i, true);
+      this.burst(tip.x, 0.4, tip.z, this.look.fx, 16, 1.1);
+      this.tween(1.6, u => {
+        a.grp.scale.setScalar(Math.max(0.01, BODY * (1 - easeOut(u))));
+        a.grp.position.y = -u * 0.3; a.grp.rotation.y += 0.12;
+      }, () => {
+        this.scene.remove(a.grp); disposeTree(a.grp);
+        this.rooting.delete(i);
+        this.burst(tip.x, 1.6, tip.z, 0xc8f06a, 12, 0.9);
+        this.hooks.onTaken && this.hooks.onTaken();
+      });
+      return;
+    }
     const T = this.surgeT, tip = a.tip;
     T.position.set(tip.x + 0.9, SEA_Y, tip.z + 0.7);
     T.rotation.y = Math.atan2(tip.x - T.position.x, tip.z - T.position.z) + Math.PI / 2;
@@ -479,10 +683,11 @@ export class World {
     }
     if (fallback) [x, z] = fallback;
     const grp = new THREE.Group();
-    const model = makeModel(kind, { seed: this.pickupSeq });
-    const k = new Kit(1); k.gem(0.24, PICKUP_GEM[kind], 0, 0, 0);
+    const model = makeModel(kind, { seed: this.pickupSeq, era: this.era });
+    const tint = this.look.gem[kind], gift = kind === 'gift';
+    const k = new Kit(1); k.gem(gift ? 0.32 : 0.24, tint, 0, 0, 0);
     const gem = k.build();
-    const k2 = new Kit(1); k2.ring(0.62, 0.035, PICKUP_GEM[kind], 0, 0.05, 0, { seg: 20 });
+    const k2 = new Kit(1); k2.ring(gift ? 0.8 : 0.62, 0.035, tint, 0, 0.05, 0, { seg: 20 });
     const halo = k2.build();
     model.scale.setScalar(1.45);
     grp.add(model, gem, halo);
@@ -490,7 +695,7 @@ export class World {
     grp.rotation.y = Math.random() * TAU;
     grp.scale.setScalar(0.01);
     this.scene.add(grp);
-    const pk = { id: ++this.pickupSeq, kind, x, z, y: grp.position.y, grp, model, gem, halo, age: 0, life: 45 + Math.random() * 20 };
+    const pk = { id: ++this.pickupSeq, kind, x, z, y: grp.position.y, grp, model, gem, halo, tint, age: 0, life: gift ? 75 : 45 + Math.random() * 20 };
     this.pickups.push(pk);
     return pk;
   }
@@ -499,7 +704,7 @@ export class World {
     const i = this.pickups.indexOf(pk);
     if (i < 0) return;
     this.pickups.splice(i, 1);
-    if (taken) this.burst(pk.x, pk.y + 0.4, pk.z, PICKUP_GEM[pk.kind], 9);
+    if (taken) this.burst(pk.x, pk.y + 0.4, pk.z, pk.tint, pk.kind === 'gift' ? 22 : 9, pk.kind === 'gift' ? 1.5 : 1);
     const s0 = pk.grp.scale.x;
     this.tween(0.22, u => pk.grp.scale.setScalar(Math.max(0.01, s0 * (1 - u))), () => { this.scene.remove(pk.grp); disposeTree(pk.grp); });
   }
@@ -511,12 +716,12 @@ export class World {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     const portrait = w < h;
-    if (!this.spanSet || portrait !== this.portrait) {      // first layout, or the phone was turned
-      this.cam.span = portrait ? 20.5 : 27;
-      this.cam.tx = 0; this.cam.tz = portrait ? 1.4 : 2.2;
-      this.spanSet = false; this.focusTween = null;
-    }
+    const turned = !this.spanSet || portrait !== this.portrait;   // first layout, or the phone was turned
     this.portrait = portrait;
+    if (turned) {
+      Object.assign(this.cam, this.homeView());
+      this.spanSet = false; this.focusTween = null; this.focusHome = null;
+    }
     this.camera.updateProjectionMatrix();
     this.placeCamera();
   }
@@ -543,12 +748,12 @@ export class World {
     c.tz += -rz * dxPx * u + fz * dyPx * u / Math.sin(c.pitch);
     const r = Math.hypot(c.tx, c.tz), max = 12.5;
     if (r > max) { c.tx *= max / r; c.tz *= max / r; }
-    this.focusTween = null;
+    this.focusTween = null; this.focusHome = null;
   }
 
   zoom(factor) {
     this.cam.span = clamp(this.cam.span * factor, 8, 36);
-    this.spanSet = true;
+    this.spanSet = true; this.focusHome = null;
   }
 
   // Glide to a plot. `lift` (0..0.4) shows it that far above screen centre,
@@ -556,12 +761,24 @@ export class World {
   focus(id, lift = 0) {
     const p = PLOT[id]; if (!p) return;
     const c = this.cam;
-    if (c.span > 20) { c.span = this.portrait ? 16 : 20; this.placeCamera(); }
+    if (!this.focusHome && !this.framed) this.focusHome = (this.focusTween && this.focusTween.to) || { tx: c.tx, tz: c.tz, span: c.span };
+    const s0 = c.span, s1 = c.span > 20 ? (this.portrait ? 16 : 20) : c.span;
+    c.span = s1; this.placeCamera();           // measure the lift at the zoom we are heading for
     const off = lift * this.h * this.upp / Math.sin(c.pitch);
+    c.span = s0; this.placeCamera();
     const tx = p.x - (-Math.sin(c.yaw)) * off, tz = p.z - (-Math.cos(c.yaw)) * off;
     const x0 = c.tx, z0 = c.tz;
-    const tw = { t: 0, dur: 0.45, fn: u => { const e = easeOut(u); c.tx = lerp(x0, tx, e); c.tz = lerp(z0, tz, e); } };
+    const tw = { t: 0, dur: 0.45, fn: u => { const e = easeOut(u); c.tx = lerp(x0, tx, e); c.tz = lerp(z0, tz, e); c.span = lerp(s0, s1, e); } };
     this.focusTween = tw;
+  }
+
+  // Glide back to where the camera was before focus() took it (unless the
+  // player has since moved it themselves).
+  unfocus() {
+    const to = this.focusHome; this.focusHome = null;
+    if (!to || this.framed) return;
+    const c = this.cam, from = { tx: c.tx, tz: c.tz, span: c.span };
+    this.focusTween = { t: 0, dur: 0.45, to, fn: u => { const e = easeOut(u); c.tx = lerp(from.tx, to.tx, e); c.tz = lerp(from.tz, to.tz, e); c.span = lerp(from.span, to.span, e); } };
   }
 
   project(x, y, z) {
@@ -628,6 +845,7 @@ export class World {
       if (d < bd) { bd = d; best = pk; }
     }
     if (best) { this.hooks.onPickup && this.hooks.onPickup(best, x, y); return; }
+    if (this.fighting) { this.hooks.onStrike && this.hooks.onStrike(x, y); return; }
     let hit = null; bd = 1e9;
     for (const p of PLOTS) {
       const P = this.plots[p.id]; if (!P) continue;
@@ -643,7 +861,7 @@ export class World {
 
   // ---------- frame ----------
   update(dt) {
-    this.t += dt; this.dayT += dt;
+    this.t += dt;
     const t = this.t;
 
     // tweens
@@ -659,12 +877,19 @@ export class World {
     }
 
     // sky
-    const k = clamp(0.5 + 0.8 * Math.cos((this.dayT / DAY_LENGTH) * TAU), 0, 1);   // 1 = day, 0 = night
-    const e = k * k * (3 - 2 * k), D = SKY.day, N = SKY.night;
+    const e = this.dayOverride ?? (this.S ? dayLight(this.S.t) : 1);     // 1 = day, 0 = night
+    const D = this.look.day, N = this.look.night;
     this.night = 1 - e;
+    // while the Sleeper reigns the whole bay goes the colour of old bronze
+    this.reignK += ((this.boss && !this.bossFalling ? 1 : 0) - this.reignK) * Math.min(1, dt * 0.5);
     this.scene.background.set(N.bg).lerp(_col.set(D.bg), e);
+    if (this.reignK > 0.002 || this.seaTinted) {
+      this.scene.background.lerp(_col.set(REIGN_SKY), 0.6 * this.reignK);
+      this.sea.material.color.set(this.look.sea).lerp(_col.set(REIGN_SEA), 0.75 * this.reignK);
+      this.seaTinted = this.reignK > 0.002;
+    }
     this.scene.fog.color.copy(this.scene.background);
-    this.hemi.color.set(N.hemiSky).lerp(_col.set(D.hemiSky), e);
+    this.hemi.color.set(N.hemiSky).lerp(_col.set(D.hemiSky), e).lerp(_col.set(0x9dffc0), 0.3 * this.reignK);
     this.hemi.groundColor.set(N.hemiGnd).lerp(_col.set(D.hemiGnd), e);
     this.hemi.intensity = lerp(N.hemi, D.hemi, e);
     this.sun.color.set(N.sun).lerp(_col.set(D.sun), e);
@@ -680,7 +905,7 @@ export class World {
       pos.array[i * 3 + 1] = Math.sin(x * 0.21 + t * 0.9) * 0.16 + Math.cos(z * 0.27 + t * 0.7) * 0.13 + Math.sin((x + z) * 0.11 + t * 0.4) * 0.1;
     }
     pos.needsUpdate = true;
-    this.foam.material.opacity = 0.22 + Math.sin(t * 0.9) * 0.1;
+    this.foam.material.opacity = this.look.foamA * (0.73 + Math.sin(t * 0.9) * 0.33);
     this.foam.scale.setScalar(1 + Math.sin(t * 0.9) * 0.008);
 
     // motes
@@ -707,9 +932,25 @@ export class World {
       if (P.deacon) P.deacon.rotation.z = Math.sin(t * 1.3 + P.grp.position.x) * 0.03;
     }
 
-    // tentacles
+    // tentacles (or lotus), and the Sleeper if he is up
     for (const T of this.tentacles) T.userData.anim(t, this.wild);
     if (this.surgeT.visible) this.surgeT.userData.anim(t * 1.4, 1);
+    this.bossLight.intensity = this.boss ? lerp(34, 9, e) * (this.fighting ? 1.25 : 1) * (1 + this.bossHitK * 0.5) * Math.min(1, this.reignK * 3 + (this.bossFalling ? 1 : 0)) : 0;
+    if (this.boss) {
+      this.bossHitK = Math.max(0, this.bossHitK - dt * 4);
+      const anim = this.boss.userData.anim;
+      if (anim) anim(t, { wild: this.wild + (this.fighting ? 0.7 : 0), hit: this.bossHitK });
+    }
+    if (this.rain > 0) {               // Call the Rain: a quick bright shower over the island
+      this.rain -= dt;
+      for (let n = 0, made = 0; n < this.parts.length && made < 3; n++) {
+        const p = this.parts[n]; if (p.life > 0) continue;
+        const a = Math.random() * TAU, R = Math.random() * 10;
+        p.m.material = this.partMat(0xbfefff);
+        p.m.position.set(Math.sin(a) * R, 6 + Math.random() * 2, Math.cos(a) * R); p.m.visible = true; p.m.scale.setScalar(0.7);
+        p.vx = 0.4; p.vz = 0; p.vy = -7; p.life = p.max = 0.75; made++;
+      }
+    }
 
     this.updateAgents(dt, t);
     this.updatePickups(dt, t);
@@ -798,8 +1039,8 @@ export class World {
   }
 
   // ---------- thumbnails for the UI ----------
-  async thumb(id, tier = 1, level = 1) {
-    const key = `${id}:${tier}:${id === 'idol' ? level : 0}`;
+  async thumb(id, tier = 1, level = 1, era = this.era) {
+    const key = `${era}:${id}:${tier}:${id === 'idol' ? level : 0}`;
     this.thumbs = this.thumbs || new Map();
     if (this.thumbs.has(key)) return this.thumbs.get(key);
     const job = (async () => {
@@ -812,7 +1053,7 @@ export class World {
         const d = new THREE.DirectionalLight(0xfff0d8, 2); d.position.set(-3, 6, 4); sc.add(d);
         this.thumbCam = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
       }
-      const m = makeModel(id, { tier, level, seed: 3 });
+      const m = makeModel(id, { tier, level, seed: 3, era });
       await m.userData.ready;
       const box = new THREE.Box3().setFromObject(m), c = box.getCenter(new THREE.Vector3()), r = box.getSize(new THREE.Vector3()).length() / 2;
       const dist = r / Math.sin(THREE.MathUtils.degToRad(15)) * 1.02;

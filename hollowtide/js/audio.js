@@ -6,6 +6,20 @@
 let ctx = null, master = null, sfxGain = null, musicGain = null;
 let settings = { sfx: true, music: true };
 let musicOn = false, bellTimer = null;
+let era = 1;
+const drones = [];
+const SCALES = {
+  1: [220, 233.1, 277.2, 293.7, 329.6, 349.2, 415.3, 440],      // never quite resolves
+  2: [261.6, 293.7, 329.6, 392, 440, 523.3, 587.3, 659.3],      // open, major, warm
+};
+const DRONE = { 1: [55, 55.4, 82.4, 110], 2: [65.4, 65.7, 98, 164.8] };
+
+// The Grove sounds like the same shore on a better day.
+export function setEra(e) {
+  era = e === 2 ? 2 : 1;
+  if (!ctx) return;
+  drones.forEach((o, i) => o.frequency.setTargetAtTime(DRONE[era][i], ctx.currentTime, 1.5));
+}
 
 function ensure() {
   if (ctx) return true;
@@ -73,6 +87,10 @@ const SFX = {
   ritual:  () => { [110, 164.8, 220].forEach(f => tone({ f, dur: 2.2, type: 'sawtooth', vol: 0.09, attack: 0.5 })); tone({ f: 880, dur: 1.6, vol: 0.07, slide: -400, delay: 0.3 }); },
   idol:    () => { tone({ f: 55, dur: 2.6, type: 'sawtooth', vol: 0.3, attack: 0.3 }); tone({ f: 82.4, dur: 2.6, type: 'sawtooth', vol: 0.16, attack: 0.5 }); noise({ dur: 2.2, vol: 0.25, f: 200, slide: 900, q: 0.6 }); [440, 554, 659, 880].forEach((f, i) => tone({ f, dur: 1.4, type: 'sine', vol: 0.11, delay: 0.5 + i * 0.16 })); },
   offer:   () => { tone({ f: 70, dur: 2.4, type: 'sawtooth', vol: 0.28, attack: 0.4, slide: -30 }); noise({ dur: 0.8, vol: 0.4, f: 900, slide: -700, q: 0.6, delay: 1.5 }); tone({ f: 300, dur: 0.5, vol: 0.1, slide: -220, delay: 1.3 }); },
+  strike:  () => { noise({ dur: 0.09, vol: 0.3, f: 500, q: 0.8, slide: -300 }); tone({ f: 120, dur: 0.12, type: 'square', vol: 0.14, slide: -50 }); },
+  slam:    () => { tone({ f: 60, dur: 0.9, type: 'sawtooth', vol: 0.32, slide: -25 }); noise({ dur: 0.6, vol: 0.4, f: 300, slide: -200, q: 0.5 }); },
+  gift:    () => { [659, 880, 1109, 1319, 1760].forEach((f, i) => tone({ f, dur: 0.5, type: 'sine', vol: 0.12, delay: i * 0.08 })); },
+  bloom:   () => { [392, 494, 587, 784, 988].forEach((f, i) => tone({ f, dur: 1.6, type: 'triangle', vol: 0.12, delay: i * 0.14, attack: 0.05 })); },
   whisper: () => { noise({ dur: 1.1, vol: 0.07, f: 2600, q: 5, slide: -1200 }); noise({ dur: 0.8, vol: 0.05, f: 3200, q: 7, slide: 800, delay: 0.4 }); },
 };
 
@@ -101,11 +119,13 @@ function startMusic() {
     o.type = 'sawtooth'; o.frequency.value = f; o.detune.value = det;
     lp.type = 'lowpass'; lp.frequency.value = 260; og.gain.value = v;
     o.connect(lp); lp.connect(og); og.connect(musicGain); o.start();
+    drones.push(o);
   }
+  setEra(era);
   // far-off bell, in a mode that never quite resolves
-  const scale = [220, 233.1, 277.2, 293.7, 329.6, 349.2, 415.3, 440];
   const bell = () => {
     if (settings.music && ctx.state === 'running') {
+      const scale = SCALES[era];
       const f = scale[Math.floor(Math.random() * scale.length)] * (Math.random() < 0.3 ? 2 : 1);
       tone({ f, dur: 3.5, vol: 0.07, dest: musicGain, attack: 0.02 });
       tone({ f: f * 2.01, dur: 2.2, vol: 0.025, dest: musicGain });
