@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#070c12">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Hollowtide">
+  <title>HOLLOWTIDE — tend the flock, feed the deep</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./css/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%23070c12'/><path d='M8 50C24 24 76 24 92 50 76 76 24 76 8 50z' fill='%237dffb0'/><circle cx='50' cy='50' r='17' fill='%230d2a20'/><path d='M50 35v30' stroke='%237dffb0' stroke-width='7' stroke-linecap='round'/></svg>">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.min.js" } }
+  </script>
+</head>
+<body>
+  <canvas id="c3d"></canvas>
+  <div id="vignette"></div>
+  <div id="pins"></div>
+  <div id="floats"></div>
+
+  <div id="hud">
+    <div id="topbar"></div>
+    <div id="quest"></div>
+    <div id="pills"></div>
+  </div>
+
+  <div id="sheet"><div id="sheet-body"></div></div>
+  <nav id="nav"></nav>
+  <div id="toasts"></div>
+  <div id="banner"></div>
+  <div id="modal"></div>
+  <div id="fade"></div>
+
+  <div id="splash">
+    <svg class="sigil" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="2">
+      <circle cx="50" cy="50" r="46"/><circle cx="50" cy="50" r="38" stroke-dasharray="3 6"/>
+      <path d="M50 8l36.400 63H13.600z"/><path d="M22 50c12-18 44-18 56 0-12 18-44 18-56 0z"/><circle cx="50" cy="50" r="7" fill="currentColor"/>
+    </svg>
+    <h1>HOLLOWTIDE</h1>
+    <div class="tag-line">Tend the flock. Feed the deep.</div>
+    <button class="btn primary glow" data-act="begin">Tap to begin</button>
+    <div class="loading">the tide is coming in…</div>
+  </div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
