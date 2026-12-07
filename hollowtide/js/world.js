@@ -14,6 +14,7 @@ import { makeLily, makeKinTree, makeGroveScenery } from './models_grove.js';
 const IDOL_X = PLOT.idol.x, IDOL_Z = PLOT.idol.z;
 const RING = 3.0;                 // the worn path around the idol
 const SEA_Y = -0.32;
+const TAP_SLOP = 12;          // CSS px a finger may stray and still count as a tap
 const TAU = Math.PI * 2;
 const BODY = 1.4;                 // cultists are drawn a little larger than life so they read on a phone
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -185,6 +186,14 @@ export class World {
     const g = new THREE.PlaneGeometry(260, 260, 64, 64);
     g.rotateX(-Math.PI / 2);
     this.seaBase = g.attributes.position.array.slice();
+    // How much of the swell each vertex gets. Open water gets all of it; it
+    // dies away toward the shore, so waves lap the sand and never climb onto
+    // the turf (which sits level with the highest crest out at sea).
+    const sb = this.seaBase, amp = this.seaAmp = new Float32Array(sb.length / 3);
+    for (let i = 0; i < amp.length; i++) {
+      const x = sb[i * 3], z = sb[i * 3 + 2], r = Math.hypot(x, z), R = shoreR(Math.atan2(x, z));
+      amp[i] = 0.1 + 0.9 * clamp((r - R * 0.8) / (R * 0.2 + 6), 0, 1);
+    }
     this.sea = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: this.look.sea, flatShading: true, roughness: 0.42, metalness: 0.15 }));
     this.sea.position.y = SEA_Y;
     this.sea.receiveShadow = true;
@@ -716,7 +725,7 @@ export class World {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     const portrait = w < h;
-    const turned = !this.spanSet || portrait !== this.portrait;   // first layout, or the phone was turned
+    const turned = this.portrait === undefined || portrait !== this.portrait;   // first layout, or the phone was turned
     this.portrait = portrait;
     if (turned) {
       Object.assign(this.cam, this.homeView());
@@ -748,7 +757,7 @@ export class World {
     c.tz += -rz * dxPx * u + fz * dyPx * u / Math.sin(c.pitch);
     const r = Math.hypot(c.tx, c.tz), max = 12.5;
     if (r > max) { c.tx *= max / r; c.tz *= max / r; }
-    this.focusTween = null; this.focusHome = null;
+    this.focusTween = null;
   }
 
   zoom(factor) {
@@ -811,8 +820,11 @@ export class World {
       const p = ptrs.get(e.pointerId); if (!p) return;
       const dx = e.clientX - p.x, dy = e.clientY - p.y;
       if (ptrs.size === 1) {
-        moved += Math.abs(dx) + Math.abs(dy);
-        if (moved > 9) this.pan(dx, dy);
+        // A finger never holds still, so judge by how far it has strayed
+        // from where it landed, not by how much it has wobbled on the way.
+        const was = moved;
+        if (start) moved = Math.max(moved, Math.hypot(e.clientX - start.x, e.clientY - start.y));
+        if (moved > TAP_SLOP) { if (was <= TAP_SLOP && start) this.pan(e.clientX - start.x, e.clientY - start.y); else this.pan(dx, dy); }
         p.x = e.clientX; p.y = e.clientY;
       } else if (ptrs.size === 2) {
         const before = mid();
@@ -826,7 +838,7 @@ export class World {
     const up = e => {
       if (!ptrs.has(e.pointerId)) return;
       ptrs.delete(e.pointerId);
-      if (ptrs.size === 0 && moved <= 9 && performance.now() - downAt < 600 && e.type === 'pointerup' && start) {
+      if (ptrs.size === 0 && moved <= TAP_SLOP && performance.now() - downAt < 600 && e.type === 'pointerup' && start) {
         const r = el.getBoundingClientRect();
         this.tap(start.x - r.left, start.y - r.top);
       }
@@ -899,10 +911,10 @@ export class World {
     this.idolLight.intensity = lerp(N.idol, D.idol, e) * (0.6 + lvl * 0.12) * (1 + Math.sin(t * 2.1) * 0.08 + this.wild * 0.6);
 
     // sea
-    const pos = this.sea.geometry.attributes.position, base = this.seaBase;
+    const pos = this.sea.geometry.attributes.position, base = this.seaBase, amp = this.seaAmp;
     for (let i = 0; i < pos.count; i++) {
       const x = base[i * 3], z = base[i * 3 + 2];
-      pos.array[i * 3 + 1] = Math.sin(x * 0.21 + t * 0.9) * 0.16 + Math.cos(z * 0.27 + t * 0.7) * 0.13 + Math.sin((x + z) * 0.11 + t * 0.4) * 0.1;
+      pos.array[i * 3 + 1] = (Math.sin(x * 0.21 + t * 0.9) * 0.16 + Math.cos(z * 0.27 + t * 0.7) * 0.13 + Math.sin((x + z) * 0.11 + t * 0.4) * 0.1) * amp[i];
     }
     pos.needsUpdate = true;
     this.foam.material.opacity = this.look.foamA * (0.73 + Math.sin(t * 0.9) * 0.33);
