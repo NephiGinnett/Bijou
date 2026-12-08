@@ -28,6 +28,22 @@ python -m http.server 8000    # "python3" on Mac/Linux
 Any static server works (ES modules need http://, not file://).
 Add `?speed=20` to the URL to run the simulation fast while testing.
 
+## Install it, and play offline
+
+On Android, open the game in Chrome and use **Add to Home screen** (or the
+install prompt): it opens full screen with its own icon, like an app.
+
+`sw.js` keeps a copy of every file, so after one launch the game opens with no
+signal. It asks the network first (4 s, then the saved copy), so a new deploy
+shows up on the next launch with no version number to bump. A file added
+later is saved the first time the game loads it; add it to `CORE` in `sw.js`
+too if it must be there before then.
+
+Icons: `icon.svg` is the source; `icons/` holds the PNGs Android and the Play
+Store ask for (192 and 512, plus "maskable" ones with the art pulled in from
+the edges so round launchers don't clip it). Change the SVG, then re-render
+all five.
+
 ## The loop
 
 1. **Comb the shore.** Driftwood, fish and trinkets wash up; tap them.
@@ -131,6 +147,9 @@ phone's clock back and forth does not mint resources.
 
 ```
 index.html              entry, import map, static shell
+manifest.webmanifest    install: name, colours, icons
+sw.js                   offline play
+icons/                  PNG icons rendered from icon.svg
 css/style.css           all UI styling
 js/data.js              every number: buildings, costs, idol tiers, deacons,
                         rituals, quests, the reign, the fight, the boon
@@ -174,5 +193,5 @@ from the first, takes about 2 hours active (6 idle).
 ## Not built yet
 
 Expeditions, random visitors and omens, research, more deacon abilities,
-an offline service worker, and the app shell itself (a native wrapper, a
-real ad SDK behind `window.HollowtideAds`, consent and a privacy policy).
+and the app shell itself (a native wrapper, a real ad SDK behind
+`window.HollowtideAds`, consent and a privacy policy).

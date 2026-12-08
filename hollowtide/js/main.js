@@ -8,3 +8,10 @@ boot().catch(err => {
     <p class="tag-line">${String(err && err.message || err)}</p>
     <p class="tag-line">Serve this folder over HTTP (e.g. <code>python3 -m http.server</code>) — ES modules don't load from file://.</p>`;
 });
+
+// Offline play (sw.js): after the first launch the game opens with no signal.
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(err => console.warn('offline play unavailable:', err));
+  });
+}
